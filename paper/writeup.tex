@@ -1,0 +1,1424 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds}
+\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue]{hyperref}
+
+\graphicspath{{../eda/}}
+
+\theoremstyle{plain}
+\newtheorem{finding}{Finding}[section]
+\newtheorem{hypothesis}[finding]{Hypothesis}
+
+\theoremstyle{definition}
+\newtheorem{definition}[finding]{Definition}
+
+\theoremstyle{remark}
+\newtheorem{remark}[finding]{Remark}
+
+\definecolor{tbi}{HTML}{EB6834}
+\definecolor{ctl}{HTML}{2A78D6}
+\definecolor{keep}{HTML}{17A673}
+\definecolor{dead}{HTML}{8A8A8A}
+
+\newcommand{\ISPC}{\mathrm{ISPC}}
+\newcommand{\OR}{\mathrm{OR}}
+
+\title{Acute Mild TBI Spares the Frontal Theta Control Signal \\
+and Elevates Complete Response Failures: \\
+A Replication, Two Pipeline Bugs, and a Held-Out Verdict}
+\author{Ryan Tang}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This project set out to replicate one published marker of acute mild traumatic
+brain injury (mTBI): reduced left frontal theta phase synchrony during a
+cognitive-control task. The measure is FCz--F5 inter-site phase clustering
+(ISPC) on the DPX task. The data are the ones the original report used ---
+OpenNeuro ds005114, $91$ participants ($57$ mTBI, $34$ controls), recorded up
+to three times between $3$--$14$ days and about four months post-injury.
+
+The replication succeeds: mTBI $0.143$ against control $0.195$, $d=-0.51$,
+$p=0.034$, with the right hemisphere null as in the original. But it only
+succeeds after two pipeline bugs are fixed. The first is a spatial filter
+applied without bad-channel handling. Thirty-two of $86$ subjects carry at
+least one railing electrode, the worst at $2255\times$ the median channel
+amplitude, and the surface Laplacian smears that electrode across the whole
+montage; absolute theta power ended up spanning $5.6$ orders of magnitude.
+Fixing it made the replication \emph{stronger}, not weaker: the effect now
+survives the power adjustment that previously killed it ($p=0.107\to0.029$).
+The second bug is in the dataset's own trial-type labels, which are simply
+wrong. Decoding the raw trigger codes instead recovers $51{,}786$ fully
+labelled trials with accuracy and response time attached.
+
+Having behaviour changed the question. Acute mTBI patients are not slower,
+not more variable, and only modestly more error-prone. What is elevated, about
+four- to five-fold, is how often they fail to respond at all: $2.44\%$ of
+trials against $0.54\%$ ($\OR=4.63$, $p=0.0001$). That elevation survives
+premorbid IQ, education, age and sex. It replicates at two months and is gone
+at four. And it tracks objective cognitive control ($\rho=-0.45$) while
+tracking no self-reported symptom at all.
+
+The brain--behaviour analysis had to move to single trials, because EEG data
+quality itself predicts behaviour here and contaminates every between-subject
+correlation. Two candidate effects emerged in session~1. Held-out sessions
+confirmed one and killed the other. Cue-evoked frontal theta predicts
+trial-by-trial response speed ($\beta=-0.027$, $p<0.0001$ over $29{,}118$
+held-out trials), identically in both groups. Pre-cue theta predicting lapses
+does not replicate, despite having passed a permutation test,
+leave-one-subject-out, three artifact controls, a model-free re-derivation and
+independent significance in each group: the held-out estimate is $\OR=1.014$,
+CI $[0.94,1.09]$, which excludes the discovery value of $1.21$.
+
+Taken together, the frontal theta control system looks functionally intact in
+acute mTBI. It scales with control demand, it predicts response speed with the
+same slope in both groups, and its trial-to-trial variability is normal. The
+lapse elevation is real but dissociable from it. Throughout, claims are graded
+by what tested them: replicated on held-out data, refuted by a direct test, or
+withdrawn. The effects are small and group-level, and nothing here supports
+diagnosing an individual (best cross-validated AUC $0.59$).
+\end{abstract}
+
+\tableofcontents
+
+%======================================================================
+\section{Introduction}
+%======================================================================
+
+Mild traumatic brain injury is common, heterogeneous, and hard to measure.
+Most patients recover within months and a minority do not. The field's main
+outcome instruments are all self-report: symptom inventories such as the
+Neurobehavioral Symptom Inventory (NSI) and the Rivermead questionnaire, and
+mood scales such as the Beck Depression Inventory (BDI). An objective
+signature of what the injury actually disrupts would be worth having, both
+mechanistically and in the clinic.
+
+EEG during an active cognitive-control task is a natural place to look.
+Frontal-midline theta ($4$--$8$\,Hz) is among the best-studied neural
+signatures of cognitive control \cite{cavanagh2014theta}. How consistently its
+phase lines up between two frontal sites --- inter-site phase clustering, or
+ISPC \cite{cohen2014analyzing} --- has been proposed as a measure of the
+coupling that control requires.
+
+Cavanagh and colleagues \cite{cavanagh2020joint} put that idea to work. They
+recorded acute mTBI patients and matched controls on the DPX (dot-pattern
+expectancy) task, a variant of the AX continuous performance task built to
+separate proactive from reactive control \cite{braver2012variable}, and found
+FCz--F5 theta ISPC reduced in mTBI with no difference on the right. Their data
+are public as OpenNeuro ds005114 \cite{ds005114}.
+
+This project began as a replication of that result and turned into something
+else. Figure~\ref{fig:story} is the whole arc on one page; the rest of the
+paper fills it in.
+
+\begin{enumerate}[leftmargin=*]
+\item \textbf{The replication succeeds, but only after two bugs are fixed}
+(Sections~\ref{sec:replication}--\ref{sec:decode}). A spatial filter applied
+without bad-channel handling had been manufacturing between-subject variance.
+The dataset's trial labels were wrong. Fixing both made the replication
+stronger and unlocked $51{,}786$ trials of behaviour nobody had used.
+\item \textbf{The behaviour says what actually differs}
+(Section~\ref{sec:behaviour}). It is not speed, not the shape of the
+response-time distribution, and only weakly errors. Acute mTBI patients
+intermittently fail to respond at all, and how often they do so tracks
+objective cognitive control rather than anything they report.
+\item \textbf{Between-subject brain--behaviour correlations are confounded}
+(Section~\ref{sec:confound}). EEG data quality predicts behaviour here, which
+leaves only one clean test: within subject, trial by trial.
+\item \textbf{Held-out sessions settle the single-trial results}
+(Sections~\ref{sec:singletrial}--\ref{sec:heldout}). Session~1 produced two
+effects. One replicated in sessions~2 and~3 and grew. The other did not,
+despite passing every within-sample check we could devise.
+\item \textbf{Synthesis} (Section~\ref{sec:synthesis}). The theta control
+system is intact in acute mTBI, and the lapse elevation is something it does
+not predict in either group.
+\end{enumerate}
+
+One methodological point is worth pulling out of order, because it transfers
+to any neural-data pipeline. The false positive in
+Section~\ref{sec:heldout} was not a fragile result. It survived a
+within-subject permutation test, deletion of every subject in turn, three
+artifact controls, a regression-free re-derivation, re-extraction under
+different epoching, and separate significance in each group. Not one of those
+checks can catch a session-specific fluke, because every one of them resamples
+the same session. Only held-out data can.
+
+\begin{figure}[p]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  stage/.style={rectangle,draw=black!70,thick,rounded corners=2pt,
+    text width=7.4cm,inner sep=4pt,align=left,fill=white},
+  verdict/.style={rectangle,rounded corners=2pt,text width=5.2cm,
+    inner sep=4pt,align=left,font=\footnotesize},
+  keepv/.style={verdict,draw=keep,thick,fill=keep!8},
+  deadv/.style={verdict,draw=dead,thick,fill=dead!10},
+  infov/.style={verdict,draw=ctl,thick,fill=ctl!6},
+  flow/.style={-{Stealth[length=2.5mm]},thick,black!70},
+  link/.style={-{Stealth[length=2mm]},thin,black!50,dashed},
+  num/.style={circle,fill=black!80,text=white,font=\footnotesize\bfseries,
+    inner sep=1.5pt,minimum size=5mm}
+]
+\node[stage] (s1) {\textbf{Replicate the published marker.}
+FCz--F5 theta ISPC with CSD, $88$ subjects: mTBI $0.161$ vs.\ Control
+$0.233$, $p=0.041$. Right hemisphere a trend only.};
+\node[stage,below=4mm of s1] (s2) {\textbf{Bug 1: CSD with no bad-channel
+handling.} $32/86$ subjects have a railing electrode (up to $2255\times$);
+theta power spans $5.6$ orders of magnitude. Interpolate bad channels
+\emph{before} CSD.};
+\node[stage,below=4mm of s2] (s3) {\textbf{Bug 2: the trial labels are
+broken.} Decode the raw trigger codes instead: $51{,}786$ trials with
+condition, accuracy and RT; condition shares match the design.};
+\node[stage,below=4mm of s3] (s4) {\textbf{What differs behaviourally?}
+Lapse rate $2.44\%$ vs.\ $0.54\%$, $\OR=4.63$. RT distribution
+(ex-Gaussian $\mu,\sigma,\tau$) identical. Errors: smaller, inconsistent
+effect. Lapses track cognitive control, not symptoms.};
+\node[stage,below=4mm of s4] (s5) {\textbf{A confound.} EEG data quality
+predicts behaviour (bad channels $\sim$ lapse rate, $\rho=+0.29$). Every
+between-subject brain--behaviour correlation is contaminated. Go to single
+trials, z-scored within subject.};
+\node[stage,below=4mm of s5] (s6) {\textbf{Session 1 discovery,
+$21{,}340$ trials.} Cue-evoked theta $\to$ faster RT. Pre-cue theta $\to$
+lapses ($\OR=1.21$), surviving permutation, LOSO, artifact controls,
+model-free test, both groups.};
+\node[stage,below=4mm of s6] (s7) {\textbf{Held-out sessions 2 and 3,
+$29{,}118$ trials.} Adjudicate both single-trial effects and the lapse group
+difference.};
+\node[stage,below=4mm of s7,fill=black!4] (s8) {\textbf{Synthesis.} The
+frontal theta control system is intact in acute mTBI. The lapse elevation is
+real and is dissociable from it.};
+
+\foreach \a/\b in {s1/s2,s2/s3,s3/s4,s4/s5,s5/s6,s6/s7,s7/s8}
+  \draw[flow] (\a) -- (\b);
+
+\foreach \s/\n in {s1/1,s2/2,s3/3,s4/4,s5/5,s6/6,s7/7,s8/8}
+  \node[num] at ($(\s.north west)+(-0.05,-0.05)$) {\n};
+
+\node[keepv,right=6mm of s2] (v2) {\textbf{Replication survives and
+strengthens:} $0.143$ vs.\ $0.195$, $d=-0.51$, $p=0.034$; power-adjusted
+$p=0.029$ (was $0.107$). Right hemisphere now null, matching the paper.};
+\node[infov,right=6mm of s3] (v3) {\textbf{Unlocks behaviour} for all
+$218$ usable subject-sessions.};
+\node[keepv,right=6mm of s4,yshift=4mm] (v4a) {\textbf{Lapse elevation:
+replicates} at $2$ months ($\OR=5.10$); held-out meta $\OR=2.51$,
+$p=0.017$.};
+\node[deadv,below=1.5mm of v4a] (v4b) {\textbf{Refuted:} increased RT
+variability; lapse burstiness (vanished under a trend-preserving null).};
+\node[deadv,right=6mm of s5] (v5) {\textbf{Withdrawn:} between-subject
+theta--lapse correlation ($\rho=-0.37$) does not survive.};
+\node[keepv,right=6mm of s7,yshift=4mm] (v7a) {\textbf{Evoked theta $\to$
+RT: replicates}, grows: $\beta=-0.027$, $p<0.0001$; same slope in both
+groups.};
+\node[deadv,below=1.5mm of v7a] (v7b) {\textbf{Pre-cue theta $\to$ lapse:
+false positive.} Held-out $\OR=1.014$, CI $[0.94,1.09]$ excludes $1.21$.};
+
+\draw[link] (s2.east) -- (v2.west);
+\draw[link] (s3.east) -- (v3.west);
+\draw[link] (s4.east) -- (v4a.west);
+\draw[link] (s4.east) -- (v4b.west);
+\draw[link] (s5.east) -- (v5.west);
+\draw[link] (s7.east) -- (v7a.west);
+\draw[link] (s7.east) -- (v7b.west);
+
+\node[font=\footnotesize\bfseries,anchor=south] at ($(s1.north)+(0,2mm)$)
+  {what we did};
+\node[font=\footnotesize\bfseries,anchor=south] at
+  ($(v2.center |- s1.north)+(0,2mm)$) {verdict};
+
+\node[keepv,text width=1.6cm,align=center,below=5mm of s8.south west,
+  anchor=north west] (k1) {replicated};
+\node[deadv,text width=3.2cm,align=center,right=3mm of k1] (k2)
+  {refuted / withdrawn};
+\node[infov,text width=1.6cm,align=center,right=3mm of k2] (k3)
+  {enabling};
+\end{tikzpicture}
+\caption{The whole project on one page. Left: what was done, in order, each
+step forced by the one before it. Right: the verdict on every claim that step
+produced. Green claims replicated on held-out data or survived the fix that
+was meant to break them; grey claims were refuted by a direct test or
+withdrawn once a confound was found. All numbers are from the sections that
+follow.}
+\label{fig:story}
+\end{figure}
+
+%======================================================================
+\section{Background}
+%======================================================================
+
+\subsection{The DPX task}
+\label{sec:dpx}
+
+Each DPX trial presents a cue (a dot pattern from class A or class B), then a
+delay of $2.5$--$5$\,s chosen uniformly at random, then a probe (class X or
+Y), and the participant presses a ``target'' button only for the A$\to$X
+sequence and a ``non-target'' button otherwise
+(Figure~\ref{fig:dpx}). The four trial types occur in fixed proportions: AX
+$70\%$, AY $12.5\%$, BX $12.5\%$, BY $5\%$. Because AX dominates, an A cue
+builds a strong expectation of ``target'' and an X probe a strong prepotent
+target response. The two rare conflict conditions therefore isolate the two
+modes of the dual-mechanisms framework \cite{braver2012variable}: on
+\textbf{AY} trials the expectation is violated by the probe, so performance
+indexes \emph{reactive} control; on \textbf{BX} trials the cue alone already
+specifies the answer, so performance indexes \emph{proactive} control ---
+whether the participant used the cue to override the prepotent response to X.
+Each session has $250$ trials in five blocks.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  screen/.style={rectangle,draw,thick,minimum width=1.7cm,minimum height=1.25cm,
+    align=center,fill=black!3},
+  >={Stealth[length=2.5mm]}
+]
+\node[screen] (c) at (0,0) {cue\\ \textbf{A} or \textbf{B}};
+\node[screen] (d) at (3.8,0) {delay\\ $2.5$--$5$\,s};
+\node[screen] (p) at (7.6,0) {probe\\ \textbf{X} or \textbf{Y}};
+\node[screen] (r) at (11.4,0) {response};
+\draw[->,thick] (c) -- (d);
+\draw[->,thick] (d) -- (p);
+\draw[->,thick] (p) -- (r);
+\node[font=\footnotesize,below=0.35cm of c,align=center]
+  {theta windows:\\ pre-cue $-0.3$--$0$\,s\\ evoked $0.3$--$0.6$\,s};
+\node[font=\footnotesize,below=0.35cm of r,align=center]
+  {``target'' only for A$\to$X;\\ ``non-target'' otherwise};
+\node[font=\footnotesize,below=0.35cm of p,align=center]
+  {AX $70\%$ \quad AY $12.5\%$\\ BX $12.5\%$ \quad BY $5\%$};
+\end{tikzpicture}
+\caption{One DPX trial. All EEG measures in this paper are locked to the
+\emph{cue}; the probe and response follow several seconds later. A
+\emph{lapse} is a trial with no response, or one too late to count, at the
+probe (Section~\ref{sec:decode}).}
+\label{fig:dpx}
+\end{figure}
+
+\subsection{Frontal theta, ISPC, and CSD}
+\label{sec:ispc}
+
+Frontal-midline theta is the oscillatory signature most consistently tied to
+the need for control. It rises with conflict, errors and novelty, and it is
+generated in or near medial frontal cortex \cite{cavanagh2014theta}. Two
+measures of it appear in this paper.
+
+\begin{definition}
+Let $\phi_{c}(t,k)$ be the instantaneous theta-band phase at channel $c$,
+time $t$ and trial $k$, from a complex Morlet wavelet transform. The
+\emph{inter-site phase clustering} between channels $a,b$ over $K$ trials is
+\[
+\ISPC_{ab}(t) \;=\; \Bigl|\,\frac1K\sum_{k=1}^{K}
+  e^{\,i\,(\phi_a(t,k)-\phi_b(t,k))}\Bigr| \;\in[0,1],
+\]
+averaged over a post-cue time window \cite{cohen2014analyzing}. It is $1$
+when the phase \emph{difference} between the two sites is identical on every
+trial and near $0$ when it is uniformly scattered. Following
+\cite{cavanagh2020joint}, ``left'' ISPC is FCz--F5 and ``right'' is FCz--F6,
+averaged over $400$--$700$\,ms after the cue; theta power at FCz is averaged
+over $300$--$600$\,ms.
+\end{definition}
+
+Two properties of ISPC matter later on. First, it is an \emph{across-trial}
+quantity, so it exists per subject, or per subset of trials, but never per
+trial. That is why the single-trial analyses in
+Section~\ref{sec:singletrial} use theta \emph{power} instead. Second, it is
+biased upward when $K$ is small, so it must never be compared across
+conditions with unequal trial counts.
+
+One more piece of background matters because it is where the first bug lives.
+Nearby scalp electrodes share signal through volume conduction, and that
+inflates the apparent phase synchrony between them whether or not any neural
+coupling exists. The standard remedy, used in the reference paper, is the
+\emph{current source density} (CSD) transform --- the surface Laplacian,
+computed with spherical splines \cite{perrin1989spherical}. It works as a
+spatial high-pass filter: each channel's output is that channel minus a
+weighted average of its neighbours. Subtracting the neighbours is exactly what
+removes volume-conducted common signal. It is also, as
+Section~\ref{sec:bug1} shows, exactly what makes the transform
+catastrophically sensitive to a single bad electrode.
+
+%======================================================================
+\section{Dataset and Cohort}
+\label{sec:data}
+%======================================================================
+
+OpenNeuro ds005114 \cite{ds005114} contains $64$-channel EEG (BrainVision
+actiCHamp, reference CPz, $500$\,Hz, stored as EEGLAB \texttt{.set/.fdt})
+recorded during the DPX task from $91$ participants: $57$ with acute mTBI by
+ACRM criteria (loss of consciousness $\le30$\,min, GCS $13$--$15$), recruited
+within about two weeks of injury, and $34$ age- and sex-matched community
+controls. Participants were recorded up to three times: session~1 at
+$3$--$14$ days post-injury (median $11$, IQR $9$--$13$), session~2 at about two
+months, and session~3 at about four months. Symptom and neuropsychological
+data, not in the BIDS participants file, are in an accompanying spreadsheet
+(\texttt{BigAgg\_4BIDS.xlsx}) that joins on \texttt{Original\_ID}$\leftrightarrow$\texttt{SubID}
+for all $91$ participants.
+
+The full dataset is $56.5$\,GB uncompressed, which did not fit on the machine
+this was run on. Every extraction script therefore streams one subject-session
+at a time from OpenNeuro's public S3 bucket, computes its features, and deletes
+the raw files before moving on. Peak disk use stays at roughly one subject no
+matter how many are processed.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{fig1_cohort_attrition.png}
+\caption{Cohort. Left: subjects with EEG at each session. Attrition is
+\emph{differential} --- mTBI retention falls to $54\%$ by session~3 against
+$76\%$ for controls --- so raw session means are confounded by who returned
+(Section~\ref{sec:longitudinal}). Right: groups are matched on age
+($29.5$ vs.\ $30.8$ years, $p=0.59$) and sex ($61\%$ vs.\ $50\%$ female,
+$p=0.40$).}
+\label{fig:cohort}
+\end{figure}
+
+The cohort is genuinely symptomatic, and that matters: there is real clinical
+variance here to explain (Table~\ref{tab:symptoms}). Ten participants the study
+team excluded --- for pre-existing TBI, injury more than $14$ days before
+testing, no loss of consciousness, an intervening injury, or disenrolment ---
+were checked and are already absent from the BIDS release.
+
+One data-cleaning trap is worth recording. The symptom sheets use the strings
+\texttt{m} and \texttt{na} as missing-value sentinels inside otherwise numeric
+columns, which silently turns those columns into text unless they are
+coerced.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+measure & mTBI & Control & $d$ & $p$ \\
+\midrule
+NSI somatic & $11.56$ & $2.55$ & $1.15$ & $<10^{-4}$ \\
+pain rating & $4.96$ & $1.00$ & $1.87$ & $<10^{-4}$ \\
+NSI cognitive & $5.02$ & $1.48$ & $0.94$ & $<10^{-4}$ \\
+HVLT-R delayed recall ($T$) & $37.14$ & $48.85$ & $-0.98$ & $<10^{-4}$ \\
+NSI emotional & $8.33$ & $3.55$ & $0.89$ & $10^{-4}$ \\
+BDI total & $12.89$ & $6.26$ & $0.71$ & $0.001$ \\
+executive composite & $0.60$ & $0.95$ & $-0.71$ & $0.001$ \\
+\bottomrule
+\end{tabular}
+\caption{Session-1 group differences on symptom and neuropsychological
+measures. The groups also differ on premorbid IQ (TOPF $98.0$ vs.\ $103.4$,
+$p=0.006$) and education ($13.4$ vs.\ $14.6$ years, $p=0.033$), which
+Section~\ref{sec:behaviour} controls for.}
+\label{tab:symptoms}
+\end{table}
+
+%======================================================================
+\section{The Replication}
+\label{sec:replication}
+%======================================================================
+
+The first pipeline, called ``v1'' from here on, followed the reference paper:
+band-pass $1$--$30$\,Hz; a standard 10-05 montage; spherical-spline CSD; epochs
+around every cue onset ($-0.5$ to $1.2$\,s, baseline $-0.3$ to $0$\,s); a
+$3$-cycle Morlet transform at $4$--$8$\,Hz at FCz, F5 and F6; then FCz theta
+power and left and right ISPC in the windows of Section~\ref{sec:ispc}.
+Applying the montage is not an optional step here --- the files carry channel
+names but all-NaN positions, and CSD needs real coordinates.
+
+One step in that list decides the result. Without CSD the group difference
+points the wrong way and lands nowhere near significance. With it, the
+paper's asymmetric pattern appears: left significant, right a trend
+(Table~\ref{tab:csd}).
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & $N$ (mTBI/Ctrl) & left ISPC, mTBI vs.\ Ctrl & right ISPC, mTBI vs.\ Ctrl \\
+\midrule
+no CSD & $55/25$ & $0.511$ vs.\ $0.490$, $p=0.45$ & $0.475$ vs.\ $0.476$, $p=0.96$ \\
+CSD (v1) & $56/32$ & $0.161$ vs.\ $0.233$, $p=0.041$ & $0.160$ vs.\ $0.214$, $p=0.097$ \\
+\bottomrule
+\end{tabular}
+\caption{The same pipeline with and without the surface Laplacian. Welch
+tests. Without CSD the left-hemisphere difference has the wrong sign.}
+\label{tab:csd}
+\end{table}
+
+\begin{remark}
+\label{rem:reject}
+A first CSD attempt kept the amplitude rejection threshold
+($150$--$300\,\mu$V) from the pre-CSD pipeline. CSD output is not in volts, so
+a microvolt threshold means nothing after the transform --- it was silently
+throwing away most epochs. Dropping hard rejection on the CSD path, and
+relying instead on a minimum epoch count plus averaging over $100$+ trials,
+\emph{raised} subject yield from $80$ to $88$ of $91$.
+\end{remark}
+
+At this point the replication looked finished. An exploratory pass over the
+features showed it was not.
+
+%======================================================================
+\section{Bug 1: the Laplacian Spread One Dead Electrode Everywhere}
+\label{sec:bug1}
+%======================================================================
+
+\subsection{Diagnosis}
+
+In v1, absolute FCz theta power spanned $5.6$ orders of magnitude across
+subjects, from a median of $0.0014$ to a maximum of $141.8$. No biological
+quantity varies like that. Seven subjects had power above $1$; they were
+disproportionately controls, they had higher ISPC, and left ISPC correlated
+with log-power at $r=+0.395$, $p<0.001$. The quantity being tested was
+tracking the artifact.
+
+Inspecting the raw recordings ruled out the boring explanations. Units were
+right and there was no gross artifact --- raw FCz amplitude is nearly
+identical across subjects. The cause is bad channels interacting with CSD
+(Table~\ref{tab:badchan}). Most subjects carry one or two dead or railing
+electrodes running at roughly a thousand times normal amplitude. The Laplacian
+subtracts a weighted average of neighbours from every channel, so one railing
+electrode contaminates the entire montage --- FCz, F5 and F6 included. Worse,
+a component shared across those three channels inflates exactly the thing ISPC
+measures: their apparent phase synchrony.
+
+Two observations confirm it. The ordering of FCz power across subjects tracks
+bad-channel severity exactly, and the one subject inspected with no bad channel
+at all had by far the lowest power.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+subject & FCz theta power (v1) & worst channel SD $\div$ median SD & post-CSD FCz SD \\
+\midrule
+sub-074 & $141.8$ & $1295\times$ (CP4) & $3.67$ \\
+sub-051 & $35.8$ & $1703\times$ (CP3) & $1.82$ \\
+sub-001 & $0.056$ & $912\times$ (T7) & $0.26$ \\
+sub-002 & $0.00054$ & $6.5\times$ (none bad) & $0.0062$ \\
+\bottomrule
+\end{tabular}
+\caption{Four subjects streamed and inspected directly. The magnitude of the
+worst electrode, not anything at FCz, sets the post-CSD power at FCz.}
+\label{tab:badchan}
+\end{table}
+
+The consequence for the replication was serious. The v1 group effect did not
+survive adjustment for the very artifact the transform was supposed to remove
+(Table~\ref{tab:fix}, ``+ log power'' row, $p=0.107$).
+
+\subsection{The fix, and what it did}
+
+The corrected pipeline, ``v2'', changes three things. It detects bad channels
+per subject by the ratio of channel SD to the across-channel median, then marks
+and interpolates them \emph{before} applying CSD. It reports theta power in dB
+relative to the pre-cue baseline, which is comparable across subjects in a way
+absolute CSD power is not. And it selects cue epochs from the decoded trigger
+codes of Section~\ref{sec:decode} instead of the broken label column.
+
+Bad channels turned out to be common. Thirty-two of $86$ subjects had at least
+one, with a median of $0$, a maximum of $10$, and a worst case at $2255\times$
+the median channel SD. Their prevalence did not differ significantly by group
+($0.61$ mTBI against $1.38$ control, $p=0.145$). But the imbalance runs in the
+direction that would inflate control ISPC --- which is precisely what v1
+showed.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.92\linewidth]{fig4_power_artifact.png}
+\caption{Left ISPC against log FCz theta power, before and after the fix. v1
+spans $5.6$ orders of magnitude, with the extreme-power subjects also the
+extreme-ISPC ones; v2 spans $1.7$. The largest individual movers are exactly
+the subjects with the most bad channels (e.g.\ one subject's left ISPC fell
+from $0.661$ to $0.171$).}
+\label{fig:artifact}
+\end{figure}
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+ & v1 & v2 \\
+\midrule
+FCz theta power spread & $5.6$ orders of magnitude & $1.7$ \\
+subjects with power $>1$ & $7$ & $0$ \\
+cue trials per subject (median / min) & $213$ / $27$ & $250$ / $200$ \\
+subjects (mTBI/Ctrl) & $56/32$ & $54/32$ \\
+\midrule
+left ISPC, mTBI vs.\ Ctrl & $0.161$ vs.\ $0.233$, $p=0.041$ & $0.143$ vs.\ $0.195$, $d=-0.51$, $p=0.034$ \\
+\quad + log power covariate & $p=0.107$ & $p=0.029$ \\
+\quad + log power, age, sex, trials & $p=0.134$ & $p=0.057$ \\
+right ISPC, mTBI vs.\ Ctrl & $0.160$ vs.\ $0.214$, $p=0.097$ & $0.141$ vs.\ $0.168$, $p=0.22$ \\
+\bottomrule
+\end{tabular}
+\caption{v1 against v2. Five subjects are rejected by v2, all for principled
+reasons: two whose recordings use a different trigger scheme (v1 had built
+their features from about $1{,}270$ mislabelled epochs each) and three
+genuinely aborted sessions. One subject lost to a crash in v1 is recovered.}
+\label{tab:fix}
+\end{table}
+
+\begin{finding}
+\label{find:replication}
+After the fix, left FCz--F5 theta ISPC is reduced in acute mTBI
+($0.143$ vs.\ $0.195$, $d=-0.51$, $p=0.034$; Mann--Whitney $p=0.045$), and the
+effect survives adjustment for theta power ($p=0.029$). Right FCz--F6 ISPC
+shows no group difference ($p=0.22$). Mean baseline-normalised FCz theta
+power does not differ by group ($p=0.29$).
+\end{finding}
+
+The fix strengthened the replication in two ways. The effect size barely moved
+($d=-0.49\to-0.51$), but it now comes from clean data and holds up under the
+power adjustment. And the right-hemisphere trend disappeared, which actually
+matches the reference paper better than v1 did --- that paper reported no
+right-hemisphere difference at all, not a trend.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.92\linewidth]{fig3_theta_by_group.png}
+\caption{The replicated effect on v2 features: left FCz--F5 ISPC reduced in
+mTBI, right FCz--F6 not. Bars are group means; each dot is one subject.}
+\label{fig:ispc}
+\end{figure}
+
+\subsection{The planned next step was null}
+
+The reference paper also reported that session-1 bilateral ISPC predicted the
+two-month change in FrSBe (Frontal Systems Behavior Scale) symptoms within
+mTBI ($r=-0.34$, $p=0.05$). That was the obvious thing to try next with clean
+features. It is null. Across the $42$ mTBI subjects with both session-1 EEG
+and session-1 and~2 symptom scores, every ISPC-to-symptom-change correlation
+comes out flat ($|\rho|\le0.20$, all $p>0.19$), the FrSBe result included
+($\rho=-0.004$).
+
+The predictors were not the problem. Self-reported symptom change was. That is
+what redirected the project toward behaviour --- which first meant fixing the
+trial labels.
+
+%======================================================================
+\section{Bug 2: Broken Labels, Intact Triggers}
+\label{sec:decode}
+%======================================================================
+
+The BIDS \texttt{trial\_type} column of ds005114 is unusable. For one subject
+inspected in detail, it labels $205$ events as A-cue onsets and only $7$ as
+B-cue onsets, never emits a BX probe label at all, and files $60$ genuine cue
+and probe events under a generic status label. The pattern is systematic:
+every trigger code $\ge13$ is misfiled. Because of this the original pipeline
+pooled all cue onsets, and that is why neither the reference analysis nor our
+v1 could split by condition.
+
+The raw trigger \texttt{value} codes are a different story. They are
+completely clean, and they decode in full:
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+code & meaning \\
+\midrule
+$1$--$36$ & cue: $1+6\cdot\mathrm{cue\_id}+\mathrm{probe\_id}$, with
+  $\mathrm{cue\_id},\mathrm{probe\_id}\in\{0,\dots,5\}$ \\
+$51$--$86$ & probe: cue code $+50$ (zero mismatches in $51{,}786$ trials) \\
+$\mathrm{cue\_id}$ & $0=$ valid cue A; $1$--$5=$ invalid cues B$_1$--B$_5$ \\
+$\mathrm{probe\_id}$ & $0=$ valid probe X; $1$--$5=$ invalid probes Y$_1$--Y$_5$ \\
+$41$, $43$ & correct response (non-target, target) \\
+$42$, $44$ & error (on AX, on non-AX) \\
+$46$ & late or absent response --- a \textbf{lapse} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The arithmetic alone cannot tell AY from BX, since both are $12.5\%$ of
+trials. Three independent lines of evidence settle the assignment.
+\begin{enumerate}[leftmargin=*]
+\item \textbf{Causal.} The probe is not yet on screen when the cue-slot
+response is made, so only the true cue factor can modulate cue-locked
+response time. Reading $\mathrm{cue\_id}=\lfloor(\text{code}-1)/6\rfloor$
+gives a $-0.176$\,s valid-versus-invalid effect with the five invalid levels
+flat; the transposed reading gives $-0.029$\,s.
+\item \textbf{Behavioural.} The resulting conditions show the textbook
+dual-mechanisms signature (Table~\ref{tab:dpx}).
+\item \textbf{Agreement.} It agrees with the dataset's own labeller on the one
+factor that labeller got right.
+\end{enumerate}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+condition & share (design) & median RT, correct & error rate \\
+\midrule
+AX & $68.8\%$ ($70$) & $0.571$\,s & $3.7\%$ \\
+AY & $12.6\%$ ($12.5$) & $\mathbf{0.784}$\,s & $9.9\%$ \\
+BX & $12.4\%$ ($12.5$) & $\mathbf{0.533}$\,s & $\mathbf{24.8\%}$ \\
+BY & $6.2\%$ ($5$) & $0.567$\,s & $3.2\%$ \\
+\bottomrule
+\end{tabular}
+\caption{Validation of the trigger decode, session~1, both groups pooled.
+Condition shares match the design. AY is slowest (the probe violates the
+expectation the cue set up: reactive conflict); BX is fastest (the cue already
+specifies the answer: proactive preparation) but most error-prone (X is the
+prepotent target stimulus).}
+\label{tab:dpx}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.92\linewidth]{fig2_task_validation.png}
+\caption{Median correct-trial RT and error rate by condition and group,
+session~1. The dual-mechanisms signature is present in both groups; the group
+differences in either measure are small.}
+\label{fig:dpxfig}
+\end{figure}
+
+The decode yields $51{,}786$ trials across $218$ subject-sessions. Two
+session-1 recordings use an entirely different trigger scheme and cannot be
+decoded at all --- these are the two that corrupted v1
+(Table~\ref{tab:fix}). Three more sessions are practice-only or empty.
+
+%======================================================================
+\section{What Differs Behaviourally: Complete Response Failures}
+\label{sec:behaviour}
+%======================================================================
+
+The conventional summary measures separate the groups poorly at session~1.
+Accuracy is $0.899$ against $0.934$ ($p=0.058$), median RT $0.597$ against
+$0.570$\,s ($p=0.34$), and the derived dual-mechanisms indices show nothing at
+all (every $p>0.48$). That agrees with the reference paper, which also found
+no accuracy difference. One measure does separate them: the lapse rate.
+
+\subsection{The lapse elevation}
+
+Every test in this section is a trial-level generalised estimating equation
+(GEE; binomial, exchangeable within-subject correlation). The point of that
+choice is to let all $21{,}340$ session-1 trials contribute while keeping the
+standard errors honest about trials being clustered within subjects.
+
+\begin{finding}
+\label{find:lapse}
+At $3$--$14$ days post-injury, mTBI patients lapse on $2.44\%$ of trials and
+controls on $0.54\%$ ($\OR=4.63$, $95\%$ CI $[2.15,9.99]$, $p=0.0001$). A
+permutation test on per-subject lapse rates gives $p=0.0073$. The elevation is
+present in every condition (mTBI/control ratio $3.5$--$5.8\times$ across AX,
+AY, BX, BY), so it is not specific to the control process the task
+manipulates.
+\end{finding}
+
+The obvious worry is that this is really an ability difference. The groups do
+differ on premorbid IQ and education (Table~\ref{tab:symptoms}). But adjusting
+for both leaves the effect standing (Table~\ref{tab:lapseadj}).
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lrr@{}}
+\toprule
+trial-level GEE model & $\OR$ (mTBI) & $p$ \\
+\midrule
+lapse $\sim$ group & $4.63$ & $0.0001$ \\
+\quad + premorbid IQ (TOPF) & $3.07$ & $0.0041$ \\
+\quad + IQ + education & $2.96$ & $0.0033$ \\
+\quad + IQ + education + age + sex & $3.00$ & $0.0042$ \\
+\quad + IQ + education + cognitive-control factor + age + sex & $2.22$ & $0.0434$ \\
+\midrule
+\quad + the subject's own ex-Gaussian $\tau$ & $3.1$ & $0.0011$ \\
+\quad + $\tau+\mu+\sigma$ + age + sex + condition & $3.1$ & $0.0048$ \\
+\bottomrule
+\end{tabular}
+\caption{The session-1 lapse elevation under adjustment. Upper block:
+cognitive and demographic covariates. Lower block: conditioning on each
+subject's own response-time distribution; mTBI patients lapse about three
+times more often than their own RT distribution predicts.}
+\label{tab:lapseadj}
+\end{table}
+
+\subsection{It is a discrete failure, not graded slowing}
+
+Going in, the natural hypothesis was that mTBI degrades the \emph{stability} of
+control. If so, it should show up as a heavier slow tail in the response-time
+distribution --- the ex-Gaussian $\tau$ parameter --- and as increased
+trial-to-trial variability. Neither happens (Table~\ref{tab:exg}). Every
+graded measure of response-time variability is flat. The only thing separating
+the groups is the rate of outright failures.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+measure & mTBI & Control & $d$ & $p$ \\
+\midrule
+ex-Gaussian $\mu$ (modal RT) & $0.422$ & $0.399$ & $0.24$ & $0.28$ \\
+ex-Gaussian $\sigma$ & $0.078$ & $0.078$ & $0.01$ & $0.97$ \\
+ex-Gaussian $\tau$ (tail) & $0.229$ & $0.215$ & $0.19$ & $0.38$ \\
+RT coefficient of variation & $0.365$ & $0.373$ & $-0.13$ & $0.56$ \\
+RT skew & $1.398$ & $1.560$ & $-0.23$ & $0.35$ \\
+RT 99th percentile & $1.407$ & $1.365$ & $0.13$ & $0.56$ \\
+\midrule
+lapse rate & $0.0244$ & $0.0054$ & $\mathbf{0.47}$ & $\mathbf{0.019}$ \\
+\bottomrule
+\end{tabular}
+\caption{The response-time distribution, session~1, $19{,}334$ correct trials,
+ex-Gaussian fitted per subject. When an mTBI patient responds, the response is
+statistically indistinguishable from a control's, slow tail included.}
+\label{tab:exg}
+\end{table}
+
+This needs one caveat, because $\tau$ and lapse rate are strongly coupled
+across subjects ($\rho=+0.62$). They clearly index some shared tendency, which
+is what makes the lower block of Table~\ref{tab:lapseadj} the decisive control:
+it conditions each subject's lapse rate on their own RT distribution. The
+elevation survives that too. Patients are not simply sitting further out along
+a continuum everyone is on.
+
+\begin{remark}[Lapses are not bursty]
+\label{rem:bursty}
+A discrete failure process might be expected to arrive in bursts, and at first
+it looked like it does. Against a plain shuffle of each subject's trial order,
+lapses were over-dispersed at coarse timescales (Fano factor in $25$-trial
+bins, $z=+1.61$, $p=0.002$).
+
+The problem is what a plain shuffle destroys. mTBI lapse rate rises across the
+session, and shuffling removes that time-on-task trend along with any genuine
+bursting. The right null preserves the trend: per subject, fit lapse
+probability as a logistic function of trial number, then simulate independent
+Bernoulli draws from that fit. Against it, the over-dispersion vanishes
+($z=+0.80$, $p=0.43$).
+
+So lapses are approximately independent events whose rate drifts upward with
+time on task --- a vigilance decrement, not a bistable state. The
+plain-shuffle version of this test would have been a confident false
+positive.
+\end{remark}
+
+\subsection{Lapses track what patients can do, not what they report}
+
+Within mTBI at session~1 ($n=54$), lapse rate correlates with every objective
+measure of cognition and with none of the self-reported or injury-severity
+measures (Table~\ref{tab:clin}).
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lrr@{}}
+\toprule
+correlate of lapse rate (within mTBI) & $\rho$ & $p$ \\
+\midrule
+cognitive-control factor & $-0.446$ & $0.0007$ \\
+premorbid IQ (TOPF) & $-0.422$ & $0.0018$ \\
+executive composite & $-0.400$ & $0.0027$ \\
+HVLT-R delayed recall & $-0.292$ & $0.032$ \\
+\midrule
+NSI somatic / cognitive / emotional & $-0.04$ / $-0.06$ / $+0.03$ & all n.s. \\
+BDI / Rivermead & $+0.19$ / $-0.15$ & n.s. \\
+GCS / LOC duration & $-0.16$ / $+0.06$ & n.s. \\
+\bottomrule
+\end{tabular}
+\caption{Clinical correlates of the session-1 lapse rate within mTBI.}
+\label{tab:clin}
+\end{table}
+
+Two of those links behave differently, and the contrast is informative. The
+cognitive-control link is specific to the injured group: in controls the
+cognitive-control factor is unrelated to lapsing ($\rho=+0.20$, $p=0.27$), and
+a trial-level group$\times$cognition interaction is significant ($p=0.038$).
+The IQ link is not specific --- premorbid IQ predicts lapsing in both groups,
+with no interaction ($p=0.25$). General ability predicts lapses in everyone.
+Cognitive-control capacity predicts them only after injury.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{fig9_lapse_finding.png}
+\caption{The behavioural result. Left: lapse rate by group and session, with
+trial-level GEE odds ratios. The elevation is present at $3$--$14$ days and,
+on held-out data, at two months; the group difference is absent at four
+months. Right: within mTBI, lapse rate falls with the session-1
+cognitive-control factor ($\rho=-0.45$); in controls there is no relationship.
+Two mTBI subjects with lapse rates above $12\%$ are drawn at the top edge.}
+\label{fig:lapse}
+\end{figure}
+
+\subsection{Longitudinal course, and the attrition trap}
+\label{sec:longitudinal}
+
+Raw session means suggest a clean dissociation: controls improve across
+sessions and mTBI patients do not (Figure~\ref{fig:long}). That is mostly
+attrition. Mixed models with subject intercepts give only trends for the
+session$\times$group interaction (BX errors $p=0.079$, overall errors
+$p=0.085$, RT $p=0.18$), and among the $48$ completers who did all three
+sessions, the session-1-to-3 change does not differ by group on any measure.
+We make no longitudinal recovery claim for these measures.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{fig5_longitudinal.png}
+\caption{BX error rate and median RT by session. The apparent divergence is
+driven by who dropped out, not by within-subject change; it does not survive
+a completers-only analysis. Shown as a cautionary example.}
+\label{fig:long}
+\end{figure}
+
+The lapse elevation is treated separately in Section~\ref{sec:heldout}, where
+sessions~2 and~3 serve as held-out replication data.
+
+%======================================================================
+\section{A Confound: EEG Data Quality Predicts Behaviour}
+\label{sec:confound}
+%======================================================================
+
+With clean features and behaviour both in hand, the obvious next analysis is
+between-subject: do subjects with weaker theta lapse more? On v2 features they
+appeared to. Within mTBI, baseline-normalised cue-evoked FCz theta correlated
+with lapse rate at $\rho=-0.371$, $p=0.006$.
+
+Before trusting that, we ran a check that should have come back null.
+Electrode contact and button presses are physically independent measurements,
+so EEG data-quality metrics have no business predicting behaviour. They
+predict it anyway (Table~\ref{tab:quality}).
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & $\sim$ lapse rate & $\sim$ accuracy & $\sim$ BX errors \\
+\midrule
+number of bad channels & $\rho=+0.292$, $p=0.006$ & $-0.265$, $p=0.014$ & $+0.236$, $p=0.029$ \\
+worst-channel SD ratio & $\rho=+0.291$, $p=0.007$ & $-0.324$, $p=0.002$ & $+0.281$, $p=0.009$ \\
+\bottomrule
+\end{tabular}
+\caption{EEG data quality against behaviour, session~1, all subjects.}
+\label{tab:quality}
+\end{table}
+
+The likely shared cause is participant state. A restless or uncomfortable
+participant both loses electrode contact and performs worse. Data quality does
+not differ significantly by group, so this is not a group confound --- but it
+sits as a third variable behind \emph{every} between-subject brain--behaviour
+correlation in this dataset, ours included.
+
+Our correlation does not survive it. The theta--lapse relationship loses
+significance under group and demographic adjustment ($p=0.055$--$0.070$) and
+disappears entirely once ISPC and median RT are added ($p=0.38$). We withdraw
+it.
+
+The remedy is structural rather than statistical. A subject's bad-channel
+count does not change from one of their trials to the next. So a
+within-subject, trial-level model --- every EEG predictor z-scored within
+subject, standard errors clustered by subject --- absorbs data quality, age,
+sex, symptom severity and every other between-subject nuisance by
+construction. That is the design of the next section.
+
+%======================================================================
+\section{Single Trials: Discovery in Session 1}
+\label{sec:singletrial}
+%======================================================================
+
+\subsection{Design}
+
+The single-trial extraction applies the v2 preprocessing (bad-channel
+interpolation before CSD) to all $223$ subject-sessions and stores, for every
+cue, FCz theta power in two windows (Figure~\ref{fig:dpx}):
+\begin{itemize}[leftmargin=*]
+\item \textbf{pre-cue theta}, $-0.3$ to $0$\,s, before the cue appears;
+\item \textbf{cue-evoked theta}, $0.3$ to $0.6$\,s after it;
+\end{itemize}
+It also stores per-trial complex phase-difference vectors, so ISPC for any
+subset of trials can be recomputed exactly. As a check, the per-trial
+decomposition reproduces the v2 subject-level ISPC and power values exactly for
+a reference subject. All power predictors are log-transformed and z-scored
+within subject. Session~1 contributes $21{,}340$ trials from $86$ subjects
+($54$ mTBI, $32$ control).
+
+\textbf{Sessions~2 and~3 were not used for any discovery.} Everything in this
+section was found in session~1 alone; Section~\ref{sec:heldout} then tests it
+on the other two.
+
+\subsection{Two candidate effects}
+
+Both windows enter the same GEE model for each outcome:
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lcc@{}}
+\toprule
+outcome & pre-cue theta & cue-evoked theta \\
+\midrule
+lapse & $\OR=1.208$ per SD, $p<10^{-4}$ & $\OR=1.030$, $p=0.48$ \\
+RT (correct trials, $z$ within subject) & $\beta=+0.008$, $p=0.32$ & $\beta=-0.018$, $p=0.023$ \\
+error & $\OR=0.97$, $p=0.25$ & $\OR=0.95$, $p=0.12$ \\
+\bottomrule
+\end{tabular}
+\caption{Session-1 single-trial models, $21{,}340$ trials. Each window
+predicts one outcome and not the other.}
+\label{tab:st}
+\end{table}
+
+Read at face value, that is a double dissociation. Elevated frontal theta
+\emph{before} the cue predicts the trial will be missed. Strong theta
+\emph{evoked by} the cue predicts a fast response.
+
+The pre-cue effect also looked immune to the confound of the previous section.
+Decomposed into within- and between-subject components it gives $\OR=1.211$
+($p=0.00002$) within and $0.717$ ($p=0.32$) between, so it lives entirely
+inside subjects and the between-subject data-quality problem cannot generate
+it.
+
+\subsection{The robustness battery}
+\label{sec:battery}
+
+The pre-cue effect was the more surprising of the two, so it got attacked
+hardest. It passed every test we threw at it:
+
+\begin{enumerate}[leftmargin=*,label=(\Alph*)]
+\item \textbf{Within-subject permutation} ($500$ shuffles of the predictor
+within each subject, preserving each subject's lapse count and power
+distribution): pre-cue$\to$lapse $p<0.002$ ($0/500$); evoked$\to$RT
+$p=0.014$.
+\item \textbf{Leave-one-subject-out}: pre-cue$\to$lapse coefficient in
+$[+0.178,+0.209]$ and evoked$\to$RT in $[-0.0196,-0.0158]$ over all $86$
+deletions; no subject carries either effect.
+\item \textbf{Artifact}: a generic amplitude artifact would inflate the evoked
+window too, but evoked power does not predict lapses ($\OR=1.043$, $p=0.33$);
+and dropping each subject's highest-power trials makes the effect
+\emph{stronger} (top $10\%$ removed: $\OR=1.227$, $p=0.0003$).
+\item \textbf{Specificity}: survives a previous-trial-lapse covariate
+($\OR=1.218$), exclusion of post-lapse trials ($1.186$), and restriction to the
+$25$ subjects with at least three lapses ($1.190$), all $p\le0.001$.
+\item \textbf{Each group separately}: mTBI $\OR=1.168$, $p=0.0008$; control
+$\OR=1.553$, $p=0.0011$ --- effectively an internal replication.
+\item \textbf{Model-free}: per subject, mean pre-cue power on lapse minus
+non-lapse trials, across the $38$ subjects with at least two lapses:
+$+0.29$\,SD, positive in $27/38$, $t$-test $p=0.010$, Wilcoxon $p=0.011$.
+\item \textbf{Different extraction}: re-extracted with longer epochs, a
+different pre-cue window and four bands at six sites, FCz theta$\to$lapse
+gives $\OR=1.169$, $p=0.006$. In that extraction the effect is fronto-central,
+not posterior (Pz, POz, Oz all null), and the bands take opposite signs
+(theta $1.388$, delta $0.817$), which no generic arousal artifact would
+produce.
+\end{enumerate}
+
+By the standards of a single-session analysis, this was about as
+well-established as a result gets. What happened next is reported in full.
+
+%======================================================================
+\section{The Held-Out Verdict}
+\label{sec:heldout}
+%======================================================================
+
+Sessions~2 and~3 are independent recordings of the same participants, weeks to
+months later, and they played no part in discovery. Each session-1 effect was
+re-estimated in each of them, and the two held-out estimates were combined by
+inverse-variance meta-analysis.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{fig8_replication_forest.png}
+\caption{The two single-trial effects across sessions, with $95\%$
+confidence intervals. Left: cue-evoked theta$\to$RT replicates, and is larger
+in held-out data than in discovery. Right: pre-cue theta$\to$lapse does not
+replicate; the held-out confidence interval excludes the discovery
+estimate.}
+\label{fig:forest}
+\end{figure}
+
+\subsection{Cue-evoked theta predicts response speed: replicates}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+session & subjects & trials & $\beta$ & $95\%$ CI & $p$ \\
+\midrule
+1 (discovery) & $86$ & $21{,}340$ & $-0.0176$ & $[-0.033,-0.002]$ & $0.023$ \\
+2 & $65$ & $16{,}229$ & $-0.0122$ & $[-0.031,+0.007]$ & $0.20$ \\
+3 & $52$ & $12{,}889$ & $-0.0384$ & $[-0.055,-0.022]$ & $<0.0001$ \\
+\midrule
+\textbf{held-out meta} & & $\mathbf{29{,}118}$ & $\mathbf{-0.0270}$ &
+  $\mathbf{[-0.039,-0.015]}$ & $\mathbf{<0.0001}$ \\
+\bottomrule
+\end{tabular}
+\caption{Cue-evoked FCz theta $\to$ within-subject RT.}
+\label{tab:rtrep}
+\end{table}
+
+\begin{finding}
+\label{find:theta}
+Within subject, trials with stronger cue-evoked frontal-midline theta are
+followed several seconds later by faster correct responses. The effect
+replicates on $29{,}118$ held-out trials ($\beta=-0.027$ per SD,
+$p<0.0001$), is larger there than in discovery, is specific to frontal
+low-frequency activity (posterior theta and alpha at Pz run the opposite way),
+and is the same in both groups: the group$\times$theta interaction has $95\%$
+CI $[-0.040,+0.035]$, $p=0.91$.
+\end{finding}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{fig10_theta_rt_coupling.png}
+\caption{The replicated effect, model-free. Within-subject RT by
+within-subject quintile of cue-evoked theta, pooled over all sessions
+($45{,}898$ correct trials, $203$ subject-sessions; mean $\pm$ SEM). Right:
+the same by group.}
+\label{fig:thetart}
+\end{figure}
+
+\subsection{Pre-cue theta predicts lapses: false positive}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+session & $\OR$ & $95\%$ CI & $p$ \\
+\midrule
+1 (discovery) & $1.208$ & $[1.105,1.319]$ & $<0.0001$ \\
+2 & $0.974$ & $[0.890,1.067]$ & $0.58$ \\
+3 & $1.096$ & $[0.965,1.246]$ & $0.16$ \\
+\midrule
+\textbf{held-out meta} & $\mathbf{1.014}$ & $\mathbf{[0.941,1.092]}$ & $\mathbf{0.72}$ \\
+\bottomrule
+\end{tabular}
+\caption{Pre-cue FCz theta $\to$ lapse.}
+\label{tab:lapserep}
+\end{table}
+
+This is not a failure of power. The held-out data contain $647$ lapses, and
+the held-out confidence interval positively excludes an effect of the
+discovered size. The effect is a false positive.
+
+\begin{remark}[What the robustness battery could not see]
+\label{rem:heldout}
+Every check in Section~\ref{sec:battery} resamples, re-models or re-extracts
+\emph{the same session}. Each asks a real question, and each asks the wrong
+one. A permutation test asks whether the effect could arise from chance
+pairing within that session. Leave-one-out asks whether a single subject
+drives it. The artifact controls ask whether a known nuisance explains it.
+Independent significance in each group asks whether one group drives it.
+
+None of them asks whether the session as a whole is unrepresentative --- and a
+session-specific fluke passes all of them. This is the most transferable
+lesson of the project: within-sample robustness checks are not a substitute
+for held-out data, no matter how many of them pass.
+\end{remark}
+
+\subsection{The lapse elevation: replicates at two months, absent at four}
+
+The group difference in lapse rate of Finding~\ref{find:lapse} was also
+discovered in session~1, so it too is tested on sessions~2 and~3
+(Table~\ref{tab:lapsegroup}).
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+session & mTBI & Control & $\OR$ & $95\%$ CI & $p$ \\
+\midrule
+1 ($3$--$14$ days) & $2.44\%$ & $0.54\%$ & $4.63$ & $[2.15,9.99]$ & $0.0001$ \\
+2 (${\sim}2$ months) & $4.01\%$ & $0.83\%$ & $5.10$ & $[1.91,13.64]$ & $0.0012$ \\
+3 (${\sim}4$ months) & $1.48\%$ & $1.63\%$ & $0.89$ & $[0.27,2.93]$ & $0.84$ \\
+\midrule
+\textbf{held-out meta} & & & $\mathbf{2.51}$ & $\mathbf{[1.18,5.37]}$ & $\mathbf{0.017}$ \\
+\bottomrule
+\end{tabular}
+\caption{The lapse group difference by session (trial-level GEE).}
+\label{tab:lapsegroup}
+\end{table}
+
+It replicates cleanly at two months and is absent at four. Calling that
+recovery is tempting and would be wrong. Control lapse rates climb
+monotonically across sessions ($0.54\to0.83\to1.63\%$), so part of the
+convergence is controls getting worse rather than patients getting better. The
+careful statement is that the group difference is \emph{absent} at four
+months, not that the deficit \emph{recovers}.
+
+\begin{remark}[A correction to our own earlier claim]
+Session~1 alone suggested that mTBI elevates lapses with \emph{no} increase in
+errors ($\OR=1.28$, $p=0.27$). Across all three sessions that is too strong:
+the error odds ratio is $1.76$ ($p=0.017$) at session~2 and $1.25$ ($p=0.34$)
+at session~3. The accurate version is that the lapse effect is substantially
+larger and more consistent than the error effect --- not that errors are
+spared.
+\end{remark}
+
+%======================================================================
+\section{Synthesis: the Theta System Is Intact}
+\label{sec:synthesis}
+%======================================================================
+
+The single-trial data make it possible to ask a sharper question than the
+replication could: is the frontal theta control system itself impaired in
+acute mTBI? On every dimension measurable here, it is not.
+
+\begin{enumerate}[leftmargin=*]
+\item \textbf{It scales with control demand.} B cues, which require
+proactive preparation to override the prepotent response, evoke more theta
+than A cues ($+0.57$\,dB, $p=0.0009$), and this modulation does not differ by
+group ($d=+0.10$, $p=0.67$).
+\item \textbf{It drives behaviour with the same slope.} Cue-evoked theta
+predicts response speed identically in both groups (Finding~\ref{find:theta},
+interaction CI $[-0.040,+0.035]$).
+\item \textbf{It is not noisier.} Trial-to-trial variability of theta power
+is not elevated in mTBI ($d=-0.24$, $p=0.33$; with data-quality covariates
+$p=0.73$). This refutes the account we set out with, in which reduced ISPC
+reflected a response that is equally strong on average but less reproducible
+from trial to trial.
+\item \textbf{Its mean is not reduced.} Neither baseline-normalised evoked
+theta nor mean pre-cue theta differs by group.
+\end{enumerate}
+
+\begin{finding}
+\label{find:synthesis}
+In acute mTBI the frontal-midline theta control system is functionally intact:
+it is recruited by control demand, it predicts trial-by-trial response speed,
+and its variability is normal, all indistinguishably from controls. What is
+elevated --- complete response failures, $2.5$--$5\times$ --- is an event this
+system does not predict, in either group. Whatever the reduced FCz--F5 ISPC of
+Finding~\ref{find:replication} reflects, it is not an impairment of the theta
+mechanism that drives behaviour on this task.
+\end{finding}
+
+This is a constraint, not a contradiction. The reference paper read reduced
+ISPC as reduced fronto-lateral synchrony, and nothing here disputes that the
+number is lower --- we reproduced it. What the single-trial results rule out is
+the next step in the inference: from a lower number to a deficit in the control
+process the task actually measures.
+
+The lapse elevation sits on the other side of the same gap. It is real,
+replicated and cognitively specific, and this montage and these measures do
+not locate its neural basis.
+
+%======================================================================
+\section{Not a Biomarker}
+\label{sec:auc}
+%======================================================================
+
+A reliable group difference is not an individual-level classifier, and the
+lapse effect is a good illustration of why those two things can coexist. The
+trial-level GEE reaches $p=0.0001$ because it uses every trial. At the subject
+level, with $n=86$, the distributions overlap heavily: about a third of
+subjects in \emph{each} group never lapse at all.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lrr@{}}
+\toprule
+measure (session 1, subject level) & AUC & $95\%$ CI \\
+\midrule
+cue RT to the valid A cue & $0.635$ & $[0.514,0.751]$ \\
+lapse rate & $0.606$ & $[0.483,0.718]$ \\
+ex-Gaussian $\mu$ & $0.579$ & $[0.446,0.700]$ \\
+median RT & $0.570$ & $[0.449,0.694]$ \\
+accuracy & $0.545$ & $[0.419,0.668]$ \\
+\midrule
+best cross-validated multivariate model & $0.592$ & \\
+majority-class baseline (accuracy) & $0.628$ & \\
+\bottomrule
+\end{tabular}
+\caption{Discrimination of mTBI from controls. Single-measure AUCs with
+bootstrap CIs over $2{,}000$ subject resamples; multivariate models
+$5$-fold $\times\,20$ repeats.}
+\label{tab:auc}
+\end{table}
+
+The best single measure's confidence interval barely clears chance, and
+cross-validated multivariate models do no better --- the usual small-$n$
+overfitting. A parallel analysis on a different mTBI dataset agrees: on
+OpenNeuro ds003522, a passive auditory oddball, a feature baseline and two
+convolutional networks all landed at or below the majority-class baseline.
+
+Nothing in either dataset supports diagnosing an individual. Every claim in
+this paper is a group-level claim about mechanism.
+
+%======================================================================
+\section{What Is Established, and How Firmly}
+\label{sec:status}
+%======================================================================
+
+The value of a project like this depends on how honestly its claims are
+graded, so here they are, sorted by the strength of the evidence behind
+them.
+
+\begin{enumerate}[leftmargin=*]
+\item \textbf{Replicated on held-out data.}
+\begin{itemize}
+\item Acute mTBI elevates complete response failures: held-out meta
+$\OR=2.51$, $p=0.017$; $\OR=5.10$ at two months alone.
+\item Cue-evoked frontal theta predicts within-subject response speed:
+held-out meta $\beta=-0.027$, $p<0.0001$, equal in both groups.
+\end{itemize}
+\item \textbf{Replication of a published effect, robust to the fix that could
+have broken it.} Reduced left FCz--F5 theta ISPC in acute mTBI
+(Finding~\ref{find:replication}), with no right-hemisphere effect. Single
+session, $p=0.034$; this is confirmation of a prior result rather than a new
+discovery, and it is modest.
+\item \textbf{Session-1 results, internally robust but not tested out of
+sample.} The lapse elevation survives cognitive and RT-distribution covariates
+(Table~\ref{tab:lapseadj}); lapses track cognitive control and not symptoms
+within mTBI (Table~\ref{tab:clin}), with a significant group$\times$cognition
+interaction ($p=0.038$); B$>$A cue theta modulation is intact in mTBI.
+These are single-session estimates, and given Remark~\ref{rem:heldout} we
+weight them accordingly.
+\item \textbf{Refuted by a direct test.} Elevated RT variability in mTBI
+(Table~\ref{tab:exg}); elevated neural variability in mTBI
+(Section~\ref{sec:synthesis}); lapse burstiness (Remark~\ref{rem:bursty});
+ISPC predicting symptom change, including the reference paper's FrSBe result.
+\item \textbf{Withdrawn.} Pre-cue theta predicting lapses (held-out false
+positive); every between-subject brain--behaviour correlation in this dataset
+(Section~\ref{sec:confound}); ``errors are unaffected''.
+\end{enumerate}
+
+\paragraph{Limitations.}
+Four, stated plainly. The effects are small, and they are visible because of
+$20$--$50$ thousand trials rather than because they are large --- the RT effect
+spans about $0.08$ within-subject SD across the range of evoked theta.
+Attrition is differential ($54\%$ against $76\%$ retained to session~3), which
+makes the session-3 comparisons the weakest in the paper. Only FCz, F5 and F6
+theta were examined, plus four bands at six sites in one re-extraction, so
+``the theta system is intact'' is a claim about this montage and these
+measures and not about theta in general. And session-1 effect sizes are
+inflated by selection --- which is exactly why sessions~2 and~3 were held
+out.
+
+%======================================================================
+\section{Discussion and Future Directions}
+%======================================================================
+
+The organising lesson of this project is that the methods work changed the
+answer more than the analysis did. Three times over.
+
+A spatial filter applied in the standard way, to standard data, was
+manufacturing most of the between-subject variance in the very quantity being
+tested; fixing it changed which hemisphere showed an effect. The dataset's own
+labels were hiding $51{,}786$ trials of behaviour, and once that behaviour was
+available it moved the question from ``is a synchrony marker reduced'' to
+``what do patients actually fail to do''. And a single-trial effect that
+survived every within-sample check we could construct failed its first
+out-of-sample test.
+
+What the substance adds up to is an injury that leaves the measured control
+signal intact and instead raises the rate of all-or-none failures to respond.
+Those failures track objective cognitive-control capacity, are invisible to
+symptom questionnaires, and are gone as a group difference by four months.
+Several directions follow.
+
+\begin{enumerate}[leftmargin=*]
+\item \textbf{Locate the lapse.} The lapse elevation is replicated but has no
+neural correlate here. The classic lapse marker is pre-stimulus posterior
+alpha, which was null; candidates outside this montage and these measures
+include broadband aperiodic activity, pupil-linked arousal proxies, and
+probe-locked rather than cue-locked activity --- the lapse is registered at
+the probe, seconds after every window analysed here.
+\item \textbf{Reinterpret reduced ISPC.} If not a control deficit and not
+increased variability, what does lower FCz--F5 phase clustering in acute mTBI
+reflect? Condition-resolved ISPC, computed on equal trial counts, is now
+possible for the first time with the decoded labels and would test whether
+the reduction is specific to proactive-control trials.
+\item \textbf{Behaviour as the outcome.} Self-reported symptom change was
+unpredictable here, while lapse rate is cheap, objective, and cognitively
+specific. A prospective test of whether early lapse rate predicts later
+functional outcome would need a larger cohort, but needs no new hardware.
+\item \textbf{Pre-register the held-out step.} The single most useful thing
+this project did was to keep two sessions for confirmation. Future work on
+this dataset should commit in advance to which session tests which claim.
+\end{enumerate}
+
+\appendix
+\section*{Appendix A: Reproducibility}
+\addcontentsline{toc}{section}{Appendix A: Reproducibility}
+
+All analysis is in Python: \texttt{mne} \cite{gramfort2013mne} for EEG
+processing, \texttt{statsmodels} for GEE and mixed models, and
+\texttt{pandas}/\texttt{numpy}/\texttt{scipy} for everything else. Every script
+lives in \texttt{subproj/scripts/}, and every table and figure in this paper is
+produced by one of them from the files in \texttt{subproj/data/}.
+
+\begin{center}
+\begin{tabular}{@{}cll@{}}
+\toprule
+step & script & output \\
+\midrule
+1 & \texttt{fetch\_manifest\_and\_events.py} & events files, S3 manifest \\
+2 & \texttt{extract\_behavior.py} & $51{,}786$ decoded trials, per-session summary \\
+3 & \texttt{extract\_theta\_features\_v2.py} & subject-level theta features (v2) \\
+4 & \texttt{extract\_trial\_theta.py} & single-trial theta, all sessions \\
+5 & \texttt{extract\_prestim\_bands.py} & four bands $\times$ six sites (Section~\ref{sec:battery}G) \\
+-- & \texttt{analysis\_*.py} & every statistical result \\
+-- & \texttt{make\_eda\_figures.py}, \texttt{fig\_deck.py} & all figures \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Steps 3 and 4 stream about $300$\,MB per subject-session from the public
+OpenNeuro bucket and delete it immediately, and both are resumable. Step~4
+over all three sessions takes about $50$ minutes. The v1 extractor and its
+output are kept as the ``before'' half of Table~\ref{tab:fix}.
+
+Beyond Remarks~\ref{rem:reject}, \ref{rem:bursty} and~\ref{rem:heldout}, two
+more traps are worth recording for anyone reproducing this.
+
+\begin{remark}[Boolean outcomes invert regression signs]
+The trial table stores lapse, error and correct as booleans. Given a boolean
+left-hand side, the formula interface treats the outcome as a two-level
+categorical and fits $P(\text{outcome}=\text{False})$. Every coefficient's sign
+inverts; magnitudes and $p$-values do not change, which is what makes it hard
+to notice. It was caught only because the group coefficient for lapses came out
+negative when mTBI patients visibly lapse more. All odds ratios in this paper
+use the correct sign, and the scripts now cast these columns to integers on
+load.
+\end{remark}
+
+\begin{remark}[ISPC is biased at small trial counts]
+Because ISPC is the length of a mean of unit vectors, it is biased upward when
+few trials contribute. Any comparison of ISPC across conditions with unequal
+trial counts --- for instance AX ($70\%$) against BX ($12.5\%$) --- must
+subsample to equal counts first.
+\end{remark}
+
+\section*{Appendix B: Data Availability}
+\addcontentsline{toc}{section}{Appendix B: Data Availability}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{fig6_availability.png}
+\caption{Per-subject availability of EEG, decoded behaviour, QC-passing theta
+features and symptom data, by session. Each column is one participant.}
+\label{fig:avail}
+\end{figure}
+
+One further figure produced during the project,
+\texttt{fig7\_double\_dissociation.png}, plots the session-1 double
+dissociation of Table~\ref{tab:st}. It is deliberately omitted: half of what
+it shows is the pre-cue$\to$lapse effect that held-out data excluded.
+Figures~\ref{fig:forest} and~\ref{fig:thetart} replace it.
+
+\begin{thebibliography}{99}
+
+\bibitem{cavanagh2020joint}
+J.~F.~Cavanagh et al., Joint analysis of frontal theta synchrony and white
+matter following mild traumatic brain injury. Available at PubMed Central,
+PMC6992511.
+
+\bibitem{ds005114}
+J.~F.~Cavanagh, EEG: DPX cognitive control task in acute mild TBI.
+OpenNeuro dataset ds005114.
+
+\bibitem{cavanagh2014theta}
+J.~F.~Cavanagh, M.~J.~Frank, Frontal theta as a mechanism for cognitive
+control, \emph{Trends in Cognitive Sciences} 18 (2014), no.~8, 414--421.
+
+\bibitem{braver2012variable}
+T.~S.~Braver, The variable nature of cognitive control: a dual mechanisms
+framework, \emph{Trends in Cognitive Sciences} 16 (2012), no.~2, 106--113.
+
+\bibitem{cohen2014analyzing}
+M.~X.~Cohen, \emph{Analyzing Neural Time Series Data: Theory and Practice},
+MIT Press, 2014.
+
+\bibitem{perrin1989spherical}
+F.~Perrin, J.~Pernier, O.~Bertrand, J.~F.~Echallier, Spherical splines for
+scalp potential and current density mapping, \emph{Electroencephalography
+and Clinical Neurophysiology} 72 (1989), no.~2, 184--187.
+
+\bibitem{gramfort2013mne}
+A.~Gramfort et al., MEG and EEG data analysis with MNE-Python,
+\emph{Frontiers in Neuroscience} 7 (2013), 267.
+
+\end{thebibliography}
+
+\end{document}
